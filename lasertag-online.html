@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Laser Tag Online</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{color-scheme:dark;--bg:#0b0d12;--fg:#f2f4f8;--ac:#35e0a1;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
+.s{display:none;position:fixed;inset:0;z-index:2;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px;text-align:center;background:rgba(11,13,18,.85)}
+.s.on{display:flex}
+button{font:600 18px system-ui;padding:14px 22px;border:0;border-radius:12px;background:var(--ac);color:#04130d;min-width:150px}
+input{font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #333;background:#171a22;color:var(--fg);width:min(80vw,320px)}
+button.g{background:#2a2f3a;color:var(--fg)}button:disabled{opacity:.6}
+h1{margin:0;font-size:30px}p{margin:0;opacity:.85}
+.row{display:flex;align-items:center;gap:10px;font-weight:700}
+#cross{position:fixed;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:2px solid #fff;border-radius:50%;z-index:1;display:none}
+#cross:after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:red;border-radius:50%}
+#hud{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:0;right:0;text-align:center;z-index:3;font-weight:700;text-shadow:0 0 4px #000}
+#fire{position:fixed;right:24px;bottom:calc(30px + env(safe-area-inset-bottom,0px));width:110px;height:110px;border-radius:50%;min-width:0;z-index:3;display:none;font-size:20px;background:#ff3b3b;color:#fff}
+#big{font-size:clamp(44px,16vw,90px);font-weight:900;letter-spacing:2px}
+.dot{display:inline-block;width:14px;height:14px;border-radius:50%;margin:0 4px;vertical-align:middle}
+</style></head><body>
+<video id="v" playsinline muted autoplay></video>
+<div id="cross"></div><div id="hud"></div><button id="fire">FIRE</button>
+
+<div class="s on" id="menu"><h1>🔫 LASER TAG</h1><p>2–4 players · over the internet</p>
+<div id="tbox" class="row" style="flex-direction:column"><p>TURN server (from metered.ca, free)</p><input id="tt" value="global.relay.metered.ca" placeholder="TURN host"><input id="tu" placeholder="TURN username"><input id="tp" placeholder="TURN credential"></div>
+<button id="bHost">Host game</button><button id="bJoin" style="display:none">Join game</button><p id="err" style="color:#ff6b6b"></p></div>
+
+<div class="s" id="host"><h1>Lobby</h1><p>Send each friend their own link</p><div id="rows"></div>
+<button id="bStart" style="display:none">START</button><p>Keep this screen open</p></div>
+<div class="s" id="wait"><h1>Connected ✔</h1><p>Waiting for the host to start…</p></div>
+<div class="s" id="end"><div id="big"></div><p id="sub"></p><button id="bAgain" class="g">Menu</button></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),v=$('v'),H=new URLSearchParams(location.hash.slice(1));
+const COL=[{n:'RED',c:'#ff3b3b',h:0,r:18},{n:'BLUE',c:'#3b7bff',h:220,r:30},{n:'GREEN',c:'#2ecc71',h:125,r:32},{n:'YELLOW',c:'#ffd400',h:52,r:14}];
+let me=0,isHost=false,conns={},hostC=null,alive=[0,0,0,0],act=[0,0,0,0],playing=false,last=0,pid='';
+let T={t:'global.relay.metered.ca',u:'',p:''};try{const o=JSON.parse(localStorage.turn||'{}');$('tt').value=o.t||$('tt').value;$('tu').value=o.u||'';$('tp').value=o.p||''}catch(e){}
+function mkPeer(){const h=T.t||'global.relay.metered.ca',L=[{urls:'stun:stun.l.google.com:19302'}];if(T.u)L.push({urls:['turn:'+h+':80','turn:'+h+':80?transport=tcp','turn:'+h+':443','turns:'+h+':443?transport=tcp'],username:T.u,credential:T.p});return new Peer({config:{iceServers:L}})}
+if(H.get('h')){T={t:H.get('t'),u:H.get('u'),p:H.get('p')};$('tbox').style.display='none';$('bJoin').style.display='';$('bHost').style.display='none';$('bJoin').textContent='Join as '+COL[+H.get('s')||1].n}
+function show(id){document.querySelectorAll('.s').forEach(e=>e.classList.toggle('on',e.id==id))}
+function err(t){$('err').textContent=t}
+function beep(f,d){try{const a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.frequency.value=f;o.type='square';g.gain.value=.15;o.connect(g);g.connect(a.destination);o.start();o.stop(a.currentTime+d)}catch(e){}}
+async function cam(){if(v.srcObject)return;try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false})}catch(e){err('Camera permission is required.');throw e}}
+function send(m){if(isHost)Object.values(conns).forEach(c=>c.open&&c.send(m));else if(hostC&&hostC.open)hostC.send(m)}
+// host
+$('bHost').onclick=async()=>{try{await cam()}catch(e){return}isHost=true;me=0;T={t:$('tt').value.trim(),u:$('tu').value.trim(),p:$('tp').value.trim()};try{localStorage.turn=JSON.stringify(T)}catch(e){}
+  const p=mkPeer();p.on('open',id=>{pid=id;draw()});p.on('error',e=>err('Network error: '+e.type));
+  p.on('connection',c=>{const s=+c.metadata;
+    if(!(s>=1&&s<=3)||(conns[s]&&conns[s].open)||playing){c.on('open',()=>c.close());return}
+    c.on('open',()=>{conns[s]=c;c.send({t:'id',id:s});draw()});c.on('data',onMsg);
+    c.on('close',()=>{if(playing&&alive[s])kill(s);delete conns[s];if(!playing)draw()})});
+  show('host');draw()};
+function draw(){let h='';for(let k=1;k<4;k++){const on=conns[k]&&conns[k].open;h+='<div class="row"><span class="dot" style="background:'+COL[k].c+'"></span>'+COL[k].n+' <button class="g" '+(on?'disabled':'')+' onclick="share('+k+')">'+(on?'Connected ✔':'Send link')+'</button></div>'}
+  $('rows').innerHTML=pid?h:'Connecting to server…';$('bStart').style.display=Object.values(conns).some(c=>c.open)?'':'none'}
+function share(k){const q=new URLSearchParams({h:pid,s:k,t:T.t,u:T.u,p:T.p}),u=location.href.split('#')[0]+'#'+q.toString(),t='Join my laser tag game ('+COL[k].n+')';
+  if(navigator.share)navigator.share({title:'Laser Tag',text:t,url:u}).catch(()=>{});else{try{navigator.clipboard.writeText(u)}catch(e){}prompt('Copy this link',u)}}
+$('bStart').onclick=()=>{const a=[1,0,0,0];for(let k=1;k<4;k++)if(conns[k]&&conns[k].open)a[k]=1;send({t:'start',a});begin(a)};
+// guest
+$('bJoin').onclick=async()=>{try{await cam()}catch(e){return}me=+H.get('s');err('Connecting…');
+  const p=mkPeer();p.on('error',e=>err('Network error: '+e.type));
+  p.on('open',()=>{hostC=p.connect(H.get('h'),{metadata:String(me),reliable:true});
+    hostC.on('open',()=>{err('');show('wait')});hostC.on('data',onMsg);
+    hostC.on('close',()=>{if(playing)end('DISCONNECTED','#fff','Host left')});
+    setTimeout(()=>{if(!hostC.open)err('Could not reach the host. Is the host still open?')},15000)})};
+// game
+function onMsg(m){
+  if(m.t=='start')begin(m.a);
+  else if(m.t=='hit'&&isHost)kill(m.v);
+  else if(m.t=='dead'){alive[m.v]=0;beep(120,.4);if(m.v==me)died();hud()}
+  else if(m.t=='win')win(m.w)}
+function begin(a){act=a;alive=a.slice();playing=true;$('cross').style.display='block';$('fire').style.display='block';document.querySelectorAll('.s').forEach(e=>e.classList.remove('on'));hud()}
+function hud(){let h='<span class="dot" style="background:'+COL[me].c+'"></span>You: '+COL[me].n+' — wear/hold something '+COL[me].n+'<br>';for(let i=0;i<4;i++)if(act[i])h+='<span class="dot" style="background:'+COL[i].c+';opacity:'+(alive[i]?1:.2)+'"></span>';$('hud').innerHTML=h}
+function kill(x){if(!alive[x])return;alive[x]=0;send({t:'dead',v:x});beep(120,.4);if(x==me)died();hud();
+  const a=alive.map((y,i)=>y?i:-1).filter(i=>i>=0);if(a.length==1){send({t:'win',w:a[0]});win(a[0])}}
+function end(t,c,s){playing=false;$('cross').style.display='none';$('fire').style.display='none';$('big').textContent=t;$('big').style.color=c;$('sub').textContent=s||'';show('end')}
+function died(){navigator.vibrate&&navigator.vibrate(500);end('YOU DIED','#ff1f1f','Wait for the round to finish')}
+function win(w){if(w==me)end('YOU WIN!','#35e0a1','Last one standing');else end(COL[w].n+' WINS','#fff',alive[me]?'':'You died')}
+$('bAgain').onclick=()=>{location.reload()};
+const lc=document.createElement('canvas');lc.width=64;lc.height=48;const lx=lc.getContext('2d',{willReadFrequently:true});
+function hue(r,g,b){const m=Math.max(r,g,b),n=Math.min(r,g,b),d=m-n;let h=m==r?((g-b)/d)%6:m==g?(b-r)/d+2:(r-g)/d+4;h*=60;return h<0?h+360:h}
+function aim(){lx.drawImage(v,0,0,64,48);const d=lx.getImageData(25,18,14,12).data,c=[0,0,0,0];
+  for(let i=0;i<d.length;i+=4){const r=d[i],g=d[i+1],b=d[i+2],m=Math.max(r,g,b),n=Math.min(r,g,b);if(m<90||(m-n)/m<.5)continue;const h=hue(r,g,b);
+    for(let k=0;k<4;k++)if(act[k]&&k!=me&&alive[k]){const df=Math.abs(h-COL[k].h);if(Math.min(df,360-df)<=COL[k].r)c[k]++}}
+  let b=-1,bv=168*.25;c.forEach((x,i)=>{if(x>bv){bv=x;b=i}});return b}
+$('fire').onclick=()=>{if(!playing||Date.now()-last<600)return;last=Date.now();beep(880,.12);navigator.vibrate&&navigator.vibrate(60);
+  const t=aim();$('cross').style.borderColor=t>=0?'#ff3b3b':'#fff';setTimeout(()=>$('cross').style.borderColor='#fff',250);
+  if(t>=0){if(isHost)kill(t);else send({t:'hit',v:t})}};
+</script></body></html>
